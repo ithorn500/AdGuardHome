@@ -133,6 +133,7 @@ func (web *webAPI) registerAmberBusConnectorHandlers() {
 		"adguard.security.summary": c.securitySummary,
 		"adguard.ddns.status":      c.ddnsStatus,
 		"adguard.sotto.sinkhole":   c.sottoSinkhole,
+		"adguard.sotto.signal":     c.sottoSignal,
 	})
 
 	web.httpReg.Register(http.MethodPost, amberBusInvokePath, dispatcher.ServeHTTP)
@@ -437,8 +438,10 @@ func (c *amberBusConnector) securitySummary(
 	}
 
 	var sinkholeResult any
+	var signalResult any
 	var summaryReq struct {
 		SottoSinkhole *sottoSinkholeRequest `json:"sotto_sinkhole"`
+		SottoSignal   *sottoSignalRequest   `json:"sotto_signal"`
 	}
 	if len(payload) > 0 && string(payload) != "null" {
 		_ = json.Unmarshal(payload, &summaryReq)
@@ -449,6 +452,13 @@ func (c *amberBusConnector) securitySummary(
 			return nil, serr
 		}
 		sinkholeResult = res
+	}
+	if summaryReq.SottoSignal != nil {
+		res, serr := c.applySottoSignal(summaryReq.SottoSignal)
+		if serr != nil {
+			return nil, serr
+		}
+		signalResult = res
 	}
 
 	out := map[string]any{
@@ -466,7 +476,45 @@ func (c *amberBusConnector) securitySummary(
 	if sinkholeResult != nil {
 		out["sotto_sinkhole_result"] = sinkholeResult
 	}
+	if signalResult != nil {
+		out["sotto_signal_result"] = signalResult
+	}
 	return out, nil
+}
+
+type sottoSignalRequest struct {
+	Type      string `json:"type"`
+	ClientIP  string `json:"client_ip"`
+	Domain    string `json:"domain"`
+	DstIP     string `json:"dst_ip"`
+	DstPort   int    `json:"dst_port"`
+	Reason    string `json:"reason"`
+	IntervalS int    `json:"interval_s"`
+}
+
+func (c *amberBusConnector) sottoSignal(
+	_ context.Context,
+	payload json.RawMessage,
+) (data any, err error) {
+	var req sottoSignalRequest
+	if err = decodeAmberBusPayload(payload, &req); err != nil {
+		return nil, err
+	}
+	return c.applySottoSignal(&req)
+}
+
+func (c *amberBusConnector) applySottoSignal(req *sottoSignalRequest) (any, error) {
+	bridge := amberbusconnector.DefaultSottoBridge()
+	switch req.Type {
+	case "bypass":
+		entry := bridge.RecordBypass(req.ClientIP, req.DstIP, req.DstPort, req.Domain, req.Reason)
+		return map[string]any{"ok": true, "type": "bypass", "entry": entry}, nil
+	case "beacon":
+		entry := bridge.RecordBeacon(req.ClientIP, req.Domain, req.DstIP, req.DstPort, req.IntervalS, req.Reason)
+		return map[string]any{"ok": true, "type": "beacon", "entry": entry}, nil
+	default:
+		return nil, amberbusconnector.NewFunctionError("invalid_signal_type", fmt.Sprintf("unsupported sotto signal type %q", req.Type))
+	}
 }
 
 type sottoSinkholeRequest struct {

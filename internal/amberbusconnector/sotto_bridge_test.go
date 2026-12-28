@@ -98,4 +98,14 @@ func TestSottoBridgeSinkhole(t *testing.T) {
 	if _, ok := b.MatchSinkhole("malware.test"); ok {
 		t.Fatal("expected removed domain not to match")
 	}
+
+	// AdGuard #1 & #3: bypass client and beacon tracking
+	bp := b.RecordBypass("192.168.0.164", "1.1.1.1", 853, "", "outbound_dns_bypass_attempt")
+	if bp.Count != 1 || len(b.ListBypassClients()) != 1 {
+		t.Fatalf("expected bypass client tracked, got %+v", bp)
+	}
+	bc := b.RecordBeacon("192.168.0.120", "c2.beacon.test", "203.0.113.55", 443, 60, "periodic_outbound_beacon")
+	if bc.Count != 1 || bc.IntervalS != 60 || len(b.ListBeacons()) != 1 {
+		t.Fatalf("expected beacon tracked, got %+v", bc)
+	}
 }
