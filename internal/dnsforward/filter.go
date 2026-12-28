@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/AdguardTeam/AdGuardHome/internal/amberbusconnector"
 	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
 	"github.com/AdguardTeam/urlfilter/rules"
 	"github.com/miekg/dns"
@@ -34,6 +35,19 @@ func (s *Server) filterDNSRequest(
 	req := pctx.Req
 	q := req.Question[0]
 	host := strings.TrimSuffix(q.Name, ".")
+
+	if sink, ok := amberbusconnector.DefaultSottoBridge().MatchSinkhole(host); ok {
+		res = &filtering.Result{
+			IsFiltered: true,
+			Reason:     filtering.FilteredBlockList,
+			Rules: []*filtering.ResultRule{{
+				Text: "||" + sink.Domain + "^$sotto-sinkhole",
+			}},
+		}
+		l.DebugContext(ctx, "host is sinkholed by sotto reflex", "domain", sink.Domain, "reason", sink.Reason)
+		pctx.Res = s.genDNSFilterMessage(ctx, l, pctx, res)
+		return res, nil
+	}
 
 	resVal, err := s.dnsFilter.CheckHost(host, q.Qtype, dctx.setts)
 	if err != nil {

@@ -132,6 +132,7 @@ func (web *webAPI) registerAmberBusConnectorHandlers() {
 		"adguard.filtering.status": c.filteringStatus,
 		"adguard.security.summary": c.securitySummary,
 		"adguard.ddns.status":      c.ddnsStatus,
+		"adguard.sotto.sinkhole":   c.sottoSinkhole,
 	})
 
 	web.httpReg.Register(http.MethodPost, amberBusInvokePath, dispatcher.ServeHTTP)
@@ -435,7 +436,22 @@ func (c *amberBusConnector) securitySummary(
 		signals = append(signals, "adguard.stats_unavailable")
 	}
 
-	return map[string]any{
+	var sinkholeResult any
+	var summaryReq struct {
+		SottoSinkhole *sottoSinkholeRequest `json:"sotto_sinkhole"`
+	}
+	if len(payload) > 0 && string(payload) != "null" {
+		_ = json.Unmarshal(payload, &summaryReq)
+	}
+	if summaryReq.SottoSinkhole != nil {
+		res, serr := c.applySottoSinkhole(summaryReq.SottoSinkhole)
+		if serr != nil {
+			return nil, serr
+		}
+		sinkholeResult = res
+	}
+
+	out := map[string]any{
 		"schema":              "adguardhome.security.summary.v1",
 		"generated_at":        time.Now().UTC().Format(time.RFC3339),
 		"risk_level":          amberBusRiskLevel(signals),
@@ -445,7 +461,62 @@ func (c *amberBusConnector) securitySummary(
 		"stats":               statsData,
 		"stats_error":         functionErrorString(statsErr),
 		"recommended_actions": amberBusRecommendedActions(signals),
-	}, nil
+		"sotto_bridge":        amberbusconnector.DefaultSottoBridge().Snapshot(),
+	}
+	if sinkholeResult != nil {
+		out["sotto_sinkhole_result"] = sinkholeResult
+	}
+	return out, nil
+}
+
+type sottoSinkholeRequest struct {
+	Action string `json:"action"`
+	Domain string `json:"domain"`
+	Reason string `json:"reason"`
+	TTLS   int    `json:"ttl_s"`
+}
+
+func (c *amberBusConnector) sottoSinkhole(
+	_ context.Context,
+	payload json.RawMessage,
+) (data any, err error) {
+	var req sottoSinkholeRequest
+	if err = decodeAmberBusPayload(payload, &req); err != nil {
+		return nil, err
+	}
+	return c.applySottoSinkhole(&req)
+}
+
+func (c *amberBusConnector) applySottoSinkhole(req *sottoSinkholeRequest) (any, error) {
+	bridge := amberbusconnector.DefaultSottoBridge()
+	switch req.Action {
+	case "", "list":
+		return map[string]any{
+			"ok":        true,
+			"action":    "list",
+			"sinkholes": bridge.ListSinkholes(),
+		}, nil
+	case "add":
+		entry, err := bridge.AddSinkhole(req.Domain, req.Reason, req.TTLS)
+		if err != nil {
+			return nil, amberbusconnector.NewFunctionError("invalid_sinkhole_domain", err.Error())
+		}
+		return map[string]any{
+			"ok":     true,
+			"action": "add",
+			"entry":  entry,
+		}, nil
+	case "remove":
+		removed := bridge.RemoveSinkhole(req.Domain)
+		return map[string]any{
+			"ok":      true,
+			"action":  "remove",
+			"domain":  req.Domain,
+			"removed": removed,
+		}, nil
+	default:
+		return nil, amberbusconnector.NewFunctionError("invalid_action", fmt.Sprintf("unsupported sinkhole action %q", req.Action))
+	}
 }
 
 // amberBusRiskLevel returns the severity of the worst signal present.
