@@ -46,6 +46,29 @@ type SinkholeEntry struct {
 	Hits       uint64 `json:"hits"`
 }
 
+// BypassClientEntry tracks a LAN client observed by Sotto bypassing AdGuard DNS.
+type BypassClientEntry struct {
+	ClientIP   string `json:"client_ip"`
+	Count      uint64 `json:"count"`
+	LastDstIP  string `json:"last_dst_ip"`
+	LastPort   int    `json:"last_port"`
+	LastDomain string `json:"last_domain,omitempty"`
+	LastReason string `json:"last_reason"`
+	LastSeen   int64  `json:"last_seen"`
+}
+
+// BeaconAnomalyEntry tracks a LAN client beaconing to a domain/IP at periodic cadence.
+type BeaconAnomalyEntry struct {
+	ClientIP  string `json:"client_ip"`
+	Domain    string `json:"domain,omitempty"`
+	DstIP     string `json:"dst_ip"`
+	DstPort   int    `json:"dst_port"`
+	IntervalS int    `json:"interval_s"`
+	Reason    string `json:"reason"`
+	Count     uint64 `json:"count"`
+	LastSeen  int64  `json:"last_seen"`
+}
+
 type sinkholeRecord struct {
 	domain    string
 	reason    string
@@ -63,6 +86,8 @@ type SottoBridge struct {
 
 	mu       sync.RWMutex
 	sinkhole map[string]*sinkholeRecord
+	bypasses map[string]*BypassClientEntry
+	beacons  map[string]*BeaconAnomalyEntry
 
 	pushedEvents  atomic.Uint64
 	pushedBlocked atomic.Uint64
@@ -96,6 +121,8 @@ func NewSottoBridge(endpoint string) *SottoBridge {
 		ch:       make(chan DNSPushEvent, sottoQueueCapacity),
 		stopCh:   make(chan struct{}),
 		sinkhole: make(map[string]*sinkholeRecord),
+		bypasses: make(map[string]*BypassClientEntry),
+		beacons:  make(map[string]*BeaconAnomalyEntry),
 	}
 	if endpoint != "" && !strings.EqualFold(endpoint, "off") {
 		go b.runLoop()
@@ -355,17 +382,109 @@ func (b *SottoBridge) ListSinkholes() []SinkholeEntry {
 	return out
 }
 
+// RecordBypass records a LAN client observed by Sotto bypassing AdGuard DNS.
+func (b *SottoBridge) RecordBypass(clientIP, dstIP string, dstPort int, domain, reason string) BypassClientEntry {
+	if strings.TrimSpace(clientIP) == "" {
+		return BypassClientEntry{}
+	}
+	now := time.Now().Unix()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.bypasses) > 256 {
+		b.bypasses = make(map[string]*BypassClientEntry)
+	}
+	rec, ok := b.bypasses[clientIP]
+	if !ok {
+		rec = &BypassClientEntry{ClientIP: clientIP}
+		b.bypasses[clientIP] = rec
+	}
+	rec.Count++
+	rec.LastDstIP = dstIP
+	rec.LastPort = dstPort
+	if domain != "" {
+		rec.LastDomain = domain
+	}
+	rec.LastReason = reason
+	rec.LastSeen = now
+	return *rec
+}
+
+// RecordBeacon records a periodic outbound beaconing anomaly detected by Sotto.
+func (b *SottoBridge) RecordBeacon(clientIP, domain, dstIP string, dstPort, intervalS int, reason string) BeaconAnomalyEntry {
+	if strings.TrimSpace(clientIP) == "" {
+		return BeaconAnomalyEntry{}
+	}
+	now := time.Now().Unix()
+	key := clientIP + "->" + dstIP
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.beacons) > 256 {
+		b.beacons = make(map[string]*BeaconAnomalyEntry)
+	}
+	rec, ok := b.beacons[key]
+	if !ok {
+		rec = &BeaconAnomalyEntry{ClientIP: clientIP, DstIP: dstIP}
+		b.beacons[key] = rec
+	}
+	rec.Count++
+	if domain != "" {
+		rec.Domain = domain
+	}
+	rec.DstPort = dstPort
+	rec.IntervalS = intervalS
+	rec.Reason = reason
+	rec.LastSeen = now
+	return *rec
+}
+
+// ListBypassClients returns LAN clients flagged by Sotto for DNS bypass.
+func (b *SottoBridge) ListBypassClients() []BypassClientEntry {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := make([]BypassClientEntry, 0, len(b.bypasses))
+	for _, rec := range b.bypasses {
+		out = append(out, *rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].ClientIP < out[j].ClientIP
+	})
+	return out
+}
+
+// ListBeacons returns periodic beaconing anomalies reported by Sotto.
+func (b *SottoBridge) ListBeacons() []BeaconAnomalyEntry {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := make([]BeaconAnomalyEntry, 0, len(b.beacons))
+	for _, rec := range b.beacons {
+		out = append(out, *rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].LastSeen > out[j].LastSeen
+	})
+	return out
+}
+
 // Snapshot returns telemetry for adguard.security.summary.
 func (b *SottoBridge) Snapshot() map[string]any {
 	sinkholes := b.ListSinkholes()
+	bypasses := b.ListBypassClients()
+	beacons := b.ListBeacons()
 	return map[string]any{
-		"endpoint":       b.endpoint,
-		"pushed_events":  b.pushedEvents.Load(),
-		"pushed_blocked": b.pushedBlocked.Load(),
-		"dropped_events": b.droppedEvents.Load(),
-		"push_errors":    b.pushErrors.Load(),
-		"sinkhole_count": len(sinkholes),
-		"sinkhole_hits":  b.sinkholeHits.Load(),
-		"sinkholes":      sinkholes,
+		"endpoint":            b.endpoint,
+		"pushed_events":       b.pushedEvents.Load(),
+		"pushed_blocked":      b.pushedBlocked.Load(),
+		"dropped_events":      b.droppedEvents.Load(),
+		"push_errors":         b.pushErrors.Load(),
+		"sinkhole_count":      len(sinkholes),
+		"sinkhole_hits":       b.sinkholeHits.Load(),
+		"sinkholes":           sinkholes,
+		"bypass_client_count": len(bypasses),
+		"bypass_clients":      bypasses,
+		"beacon_count":        len(beacons),
+		"beacons":             beacons,
 	}
 }
