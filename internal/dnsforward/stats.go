@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/AdguardTeam/AdGuardHome/internal/aghnet"
+	"github.com/AdguardTeam/AdGuardHome/internal/amberbusconnector"
 	"github.com/AdguardTeam/AdGuardHome/internal/filtering"
 	"github.com/AdguardTeam/AdGuardHome/internal/querylog"
 	"github.com/AdguardTeam/AdGuardHome/internal/stats"
@@ -137,6 +138,36 @@ func (s *Server) logQuery(dctx *dnsContext, ip net.IP, processingTime time.Durat
 	}
 
 	s.queryLog.Add(p)
+	observeSottoBridge(p)
+}
+
+func observeSottoBridge(p *querylog.AddParams) {
+	if p == nil || p.Question == nil || len(p.Question.Question) == 0 {
+		return
+	}
+	domain := aghnet.NormalizeDomain(p.Question.Question[0].Name)
+	clientIP := ""
+	if p.ClientIP != nil {
+		clientIP = p.ClientIP.String()
+	}
+	blocked := p.Result != nil && p.Result.IsFiltered
+	reason := ""
+	if blocked {
+		reason = p.Result.Reason.String()
+	}
+	var ips []string
+	var minTTL uint32
+	if !blocked && p.Answer != nil {
+		for _, rr := range p.Answer.Answer {
+			if a, ok := rr.(*dns.A); ok && a.A != nil {
+				ips = append(ips, a.A.String())
+				if minTTL == 0 || a.Hdr.Ttl < minTTL {
+					minTTL = a.Hdr.Ttl
+				}
+			}
+		}
+	}
+	amberbusconnector.DefaultSottoBridge().ObserveQuery(clientIP, domain, ips, minTTL, blocked, reason)
 }
 
 // updateStats writes the request data into statistics.
