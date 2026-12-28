@@ -67,7 +67,7 @@ fi
 readonly version
 
 # Set date and time of the latest commit unless already set.
-committime="${SOURCE_DATE_EPOCH:-$(git log -1 --pretty=%ct)}"
+committime="${SOURCE_DATE_EPOCH:-$(git log -1 --pretty=%ct 2>/dev/null || date +%s)}"
 readonly committime
 
 # Set the linker flags accordingly: set the release channel and the current

@@ -88,12 +88,17 @@ case "$channel" in
 	# TODO(a.garipov):  Remove this and use edge_todo below instead once v1.0.0
 	# is out.
 
-	# Temporarily, use the last v0.108.0 beta as the starting point for the
-	# v1.0.0 alpha (edge, nightly) releases.
-	num_commits="$(git rev-list --count "v0.108.0-b.89..HEAD")"
-	readonly num_commits
+	# Support git-free Central Compiler staging builds (Standing Ruling #1).
+	if git rev-parse --git-dir >/dev/null 2>&1; then
+		num_commits="$(git rev-list --count "v0.108.0-b.89..HEAD")"
+		rev="$(git rev-parse --short HEAD)"
+	else
+		num_commits="0"
+		rev="${REVISION:-00000000}"
+	fi
+	readonly num_commits rev
 
-	version="v1.0.0-a.${num_commits}+$(git rev-parse --short HEAD)"
+	version="v1.0.0-a.${num_commits}+${rev}"
 	;;
 'edge_todo')
 	# TODO(a.garipov):  Use this again once v1.0.0 is out.
